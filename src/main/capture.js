@@ -37,6 +37,7 @@ export async function captureRegion(window) {
     return image.isEmpty() ? null : encodeImage(image, 'Screen region.jpg');
   } finally {
     window.show();
+    window.focus();
     await rm(directory, {recursive:true, force:true});
   }
 }

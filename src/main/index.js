@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, nativeImage, net, protocol, safeStorage, screen, session, systemPreferences } from 'electron';
+import { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, nativeImage, net, protocol, shell, screen, session, systemPreferences } from 'electron';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, existsSync, renameSync, rmSync } from 'node:fs';
@@ -6,7 +6,6 @@ import { z } from 'zod';
 import { attachmentSchema, conversationSchema, idSchema, requestSchema, scopeSchema, settingsSchema } from '../shared/schema.js';
 import { shortcutActions } from '../shared/defaults.js';
 import { openStore } from './storage.js';
-import { providerFor, ProviderError, publicError, transcribe } from './providers.js';
 import { captureRegion, captureSources, encodeImage } from './capture.js';
 import { canOCR, inspectImage } from './ocr.js';
 
@@ -16,7 +15,7 @@ const pageURL = 'gruppey://app/index.html';
 const pageOrigin = 'gruppey://app';
 protocol.registerSchemesAsPrivileged([{scheme:'gruppey', privileges:{standard:true,secure:true,stream:true}}]);
 const sizes = {compact:[642,87], expanded:[660,650], full:[1090,750]};
-let window, tray, store, settings, keyPath, boundsPath;
+let window, tray, store, settings, boundsPath;
 let mode = 'full';
 let bounds = {};
 let captureBusy = false;
@@ -26,25 +25,8 @@ let active;
 let quitting = false;
 const diagnostic = process.argv.includes('--diagnostic');
 
-function credentialAvailable() {
-  return safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text');
-}
-function credential() {
-  if (!credentialAvailable() || !existsSync(keyPath)) return '';
-  try { return safeStorage.decryptString(readFileSync(keyPath)); }
-  catch { throw new ProviderError('The stored key cannot be read. Replace it in Settings.'); }
-}
-function setCredential(key) {
-  if (!key) {
-    rmSync(keyPath, {force:true});
-    return;
-  }
-  if (!credentialAvailable()) throw new Error('Secure credential storage is unavailable on this system.');
-  writeFileSync(keyPath + '.tmp', safeStorage.encryptString(key), {mode:0o600});
-  renameSync(keyPath + '.tmp', keyPath);
-}
 function persistedSettings() {
-  return {settings, hasKey:existsSync(keyPath), version:app.getVersion()};
+  return {settings, version:app.getVersion()};
 }
 function assertSender(event) {
   if (event.sender !== window?.webContents || event.senderFrame?.url !== pageURL || event.senderFrame !== event.sender.mainFrame) {
@@ -103,12 +85,13 @@ function setMode(next) {
   window.setAlwaysOnTop(next !== 'full' && settings.alwaysOnTop);
 }
 function visualSettings() {
-  window.setOpacity(settings.opacity);
+  window.setOpacity(1);
   if (process.platform === 'darwin') window.setVibrancy(settings.blur ? 'under-window' : null);
   window.webContents.setZoomFactor(settings.scale);
   window.setAlwaysOnTop(mode !== 'full' && settings.alwaysOnTop);
 }
-function privateText(error) { return error instanceof ProviderError ? error.message : publicError(error); }
+class ShortcutError extends Error {}
+function privateText(error) { return error instanceof ShortcutError ? error.message : 'Could not save preferences.'; }
 function registerIPC() {
   handle('state:get', noInput, () => {
     store.prune(settings.retention);
@@ -118,7 +101,7 @@ function registerIPC() {
     const failures = bindShortcuts(next.shortcuts);
     if (failures.length) {
       bindShortcuts(settings.shortcuts);
-      throw new ProviderError(`Shortcut unavailable: ${failures.join(', ')}. Choose another key combination.`);
+      throw new ShortcutError(`Shortcut unavailable: ${failures.join(', ')}. Choose another key combination.`);
     }
     try {
       if (next.startup !== settings.startup && process.platform !== 'linux') app.setLoginItemSettings({openAtLogin:next.startup});
@@ -132,9 +115,8 @@ function registerIPC() {
     visualSettings();
     return persistedSettings();
   }, privateText);
-  handle('key:set', z.string().trim().max(512), value => { setCredential(value); return persistedSettings(); }, () => 'Could not update the API key in secure credential storage.');
-  handle('models:list', z.object({provider:z.enum(['openai','ollama']),port:z.number().int().min(1024).max(65535)}),
-    ({provider,port}) => providerFor(provider).models(provider === 'openai' ? credential() : '',port), privateText);
+  handle('account:settings', z.enum(['ChatGPT','Claude']), provider =>
+    shell.openExternal(provider === 'ChatGPT' ? 'https://chatgpt.com/#settings' : 'https://claude.ai/settings'));
   handle('chat:save', conversationSchema, chat => store.save(settings.keepAttachments ? chat : {
     ...chat, messages:chat.messages.map(message => ({...message,attachments:[]}))
   }));
@@ -149,43 +131,6 @@ function registerIPC() {
     writeFileSync(filePath, content, {mode:0o600});
     return true;
   });
-  handle('generate:start', requestSchema, request => {
-    if (active) throw new ProviderError('Stop the current response before sending another prompt.');
-    const state = settings;
-    const provider = state.provider;
-    const model = state.models[provider];
-    if (!model) throw new ProviderError('Choose a model in Settings first.');
-    const key = provider === 'openai' ? credential() : '';
-    const messages = request.messages.slice(-state.contextTurns);
-    if (provider === 'openai' && state.dailyTokens) {
-      const midnight = new Date().setHours(0,0,0,0);
-      const roughInput = messages.reduce((sum, message) => sum + message.content.length +
-        message.attachments.reduce((total, file) => total + file.data.length, 0), state.system.length);
-      if (store.tokensSince(midnight, provider) + roughInput + state.maxOutput > state.dailyTokens) {
-        throw new ProviderError('This request exceeds your estimated daily token budget. Reduce context or adjust the budget in Settings.');
-      }
-    }
-    const controller = new AbortController();
-    active = {id:request.id, controller};
-    const update = payload => notify('generation', {id:request.id,...payload});
-    void (async () => {
-      try {
-        let length = 0;
-        const [input,output] = await providerFor(provider).stream({key,model,messages,settings:state,signal:controller.signal,emit(delta) {
-          length += delta.length;
-          if (length > 100000) throw new ProviderError('The response exceeded the local storage limit.');
-          update({type:'delta',delta});
-        }});
-        store.addUsage(provider,model,input,output);
-        if (!length) throw new ProviderError('The model returned no text. Try a shorter prompt or choose a different model.');
-        update({type:'done',usage:store.usage()});
-      } catch (error) {
-        update({type:controller.signal.aborted ? 'stopped' : 'error', error:privateText(error)});
-      } finally { active = undefined; }
-    })();
-    return true;
-  }, privateText);
-  handle('generate:stop', idSchema, id => { if (active?.id === id) active.controller.abort(); });
   handle('window:mode', scopeSchema, value => { setMode(value); return mode; });
   handle('window:hide', noInput, () => window.hide());
   handle('window:minimize', noInput, () => window.minimize());
@@ -211,10 +156,7 @@ function registerIPC() {
     microphoneApproved = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone');
     return microphoneApproved;
   }, () => 'Allow microphone access in system settings and try again.');
-  handle('audio:transcribe', z.object({
-    data:z.custom(data => ArrayBuffer.isView(data) && data.byteLength > 0 && data.byteLength <= 18_000_000),
-    mime:z.enum(['audio/webm','audio/ogg','audio/mp4'])
-  }), ({data,mime}) => transcribe(credential(),settings.transcriptionModel,data,mime), privateText);
+
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -225,7 +167,6 @@ if (!app.requestSingleInstanceLock()) {
     if (diagnostic) console.time('ready-to-show');
     app.setName('gruppey.');
     const data = app.getPath('userData');
-    keyPath = join(data,'openai.key');
     boundsPath = join(data,'window.json');
     try { bounds = JSON.parse(readFileSync(boundsPath,'utf8')); } catch { bounds = {}; }
     store = openStore(join(data,'gruppey.sqlite'));

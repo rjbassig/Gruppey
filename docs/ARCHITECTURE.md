@@ -1,5 +1,8 @@
 # Architecture
 
+Historical first-release documentation. For current account, capture and privacy behavior see the [current README](../README.md).
+
+
 - Vite bundles a React renderer for compact, expanded, and full modes. It uses CSS for the shared monochrome system and Lucide for controls. Runtime schemas are defined with Zod.
 - The sandboxed preload exports a fixed IPC API. The Electron main process owns windows, tray, shortcuts, capture, model calls, key encryption and SQLite. The main process validates each request against both its sender and input schema.
 - The renderer gets static assets via `gruppey://app`. Content Security Policy blocks remote assets and frames. Markdown is rendered without raw HTML or remote image loading.

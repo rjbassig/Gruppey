@@ -25,10 +25,6 @@ export function useAudio(api, settings, updateText, error) {
 
   async function start() {
     if (capture.current || starting.current) return;
-    if (!settings.localSpeech && !settings.transcriptionModel) {
-      error('Choose an OpenAI transcription model or enable on-device speech in Settings.');
-      return;
-    }
     starting.current = true;
     let stream, context;
     try {
@@ -48,10 +44,10 @@ export function useAudio(api, settings, updateText, error) {
         setLevel(Math.min(1,rms*5));
         session.frame = requestAnimationFrame(measure);
       }
-      if (settings.localSpeech) {
+      {
         const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!Recognition || !('processLocally' in Recognition.prototype) || !Recognition.available) {
-          throw new Error('On-device speech is unavailable in this Electron build. Configure OpenAI transcription.');
+          throw new Error('On-device speech is unavailable in this Electron build.');
         }
         const lang = settings.speechLanguage;
         const status = await Recognition.available({langs:[lang],processLocally:true});
@@ -67,7 +63,7 @@ export function useAudio(api, settings, updateText, error) {
           setLive([...event.results].map(item => item[0].transcript).join(' '));
         };
         recognition.onerror = event => {
-          if (event.error !== 'aborted') error('On-device speech failed. Check the language pack or use OpenAI transcription.');
+          if (event.error !== 'aborted') error('On-device speech failed. Check the language pack.');
         };
         recognition.onend = () => {
           if (capture.current === session) capture.current = null;
@@ -77,28 +73,6 @@ export function useAudio(api, settings, updateText, error) {
         };
         session.recognition = recognition;
         recognition.start();
-      } else {
-        const mime = ['audio/webm','audio/ogg','audio/mp4'].find(value => MediaRecorder.isTypeSupported(value));
-        if (!mime) throw new Error('This system has no supported microphone recording format.');
-        const recorder = new MediaRecorder(stream,{mimeType:mime});
-        session.recorder = recorder;
-        recorder.ondataavailable = event => {
-          session.bytes += event.data.size;
-          if (session.bytes <= 18_000_000) session.parts.push(event.data);
-          else { session.discard = true; if (recorder.state !== 'inactive') recorder.stop(); }
-        };
-        recorder.onerror = () => {
-          session.discard = true;
-          if (recorder.state !== 'inactive') recorder.stop();
-          error('Microphone recording failed. Check the selected device.');
-        };
-        recorder.onstop = () => {
-          cleanup(session);
-          if (session.discard && session.bytes > 18_000_000) error('The recording exceeded the size limit.');
-          setState(session.discard ? 'idle' : 'review'); setLevel(0);
-          if (session.discard) capture.current = null;
-        };
-        recorder.start(300);
       }
       capture.current = session;
       measure(); setState('recording');
@@ -117,17 +91,5 @@ export function useAudio(api, settings, updateText, error) {
     else if (session.recorder.state !== 'inactive') session.recorder.stop();
     else if (discard) { capture.current = null; setState('idle'); }
   }
-  async function send() {
-    const session = capture.current;
-    if (!session?.parts.length) { stop(true); return; }
-    setState('transcribing');
-    try {
-      const blob = new Blob(session.parts,{type:session.recorder.mimeType});
-      const text = await api.transcribe({data:new Uint8Array(await blob.arrayBuffer()),mime:blob.type.split(';')[0]});
-      updateText(text);
-      capture.current = null;
-      setState('idle');
-    } catch (failure) { error(failure.message); setState('review'); }
-  }
-  return {state,level,devices,live,start,stop,send};
+  return {state,level,devices,live,start,stop};
 }

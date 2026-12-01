@@ -14,7 +14,9 @@ export function openStore(path) {
     close: () => db.close(),
     settings() {
       const saved = db.prepare('SELECT value FROM settings WHERE id = 1').get();
-      return saved ? settingsSchema.parse({...defaults, ...JSON.parse(saved.value)}) : structuredClone(defaults);
+      const previous = saved ? JSON.parse(saved.value) : {};
+      const provider = previous.provider === 'Claude' ? 'Claude' : 'ChatGPT';
+      return settingsSchema.parse({...defaults, ...previous, provider});
     },
     saveSettings(value) {
       db.prepare('INSERT OR REPLACE INTO settings VALUES (1, ?)').run(JSON.stringify(value));

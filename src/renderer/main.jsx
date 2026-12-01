@@ -123,6 +123,7 @@ function App() {
   }
   function attach(file, fromCapture = false) {
     if (!file) return;
+    if (files.length >= 6) return report('Remove an attachment before adding another.');
     setFiles(previous => previous.length < 6 ? [...previous,file] : previous);
     if (fromCapture) {
       setCaptureHistory(previous => [file,...previous].slice(0,8));
@@ -133,7 +134,8 @@ function App() {
     if (!file) return;
     const kind = file.type || (/\.(md|txt)$/i.test(file.name) ? 'text/plain' : '');
     if (!['image/png','image/jpeg','application/pdf','text/plain'].includes(kind)) return report('Choose a PNG, JPG, PDF, or text file.');
-    if (file.size > 5_000_000 || !file.size) return report('Choose a file between 1 byte and 5 MB.');
+    const limit = kind.startsWith('image/') ? 32_000_000 : 5_000_000;
+    if (file.size > limit || !file.size) return report('Choose an image up to 32 MB or a document up to 5 MB.');
     if (files.length >= 6) return report('Remove an attachment before adding another.');
     let bytes = new Uint8Array(await file.arrayBuffer());
     let name = file.name;
@@ -145,7 +147,7 @@ function App() {
       const bitmap = await createImageBitmap(file);
       try {
         const ratio = Math.min(1,1280/bitmap.width,960/bitmap.height);
-        if (ratio < 1) {
+        if (ratio < 1 || file.size > 5_000_000) {
           const canvas = new OffscreenCanvas(Math.max(1,Math.round(bitmap.width*ratio)),Math.max(1,Math.round(bitmap.height*ratio)));
           const context = canvas.getContext('2d',{alpha:false});
           context.fillStyle = '#fff';
@@ -197,35 +199,16 @@ function App() {
     if (audio.state === 'recording') audio.stop();
     else if (audio.state === 'idle') { if (mode === 'compact') void resize('expanded'); void audio.start(); }
   }
-  async function submit(retry) {
-    if (job.current || !data) return;
-    if (!retry && !draft.trim() && !files.length) return;
-    if (!data.settings.models[data.settings.provider]) {
-      if (mode === 'compact') await resize('expanded');
-      setSettingsOpen(true);return report('Choose a model to send this prompt.');
-    }
-    const text = draft.trim();
-    const userIndex = retry ? chat.messages.findLastIndex(message => message.role === 'user') : edit;
-    if (retry && userIndex < 0) return;
-    let messages = retry ? chat.messages.slice(0,userIndex+1) :
-      [...(edit === null ? chat.messages : chat.messages.slice(0,edit)),makeMessage('user',text,files)];
-    if (messages.length >= 499) return report('This conversation is full. Start a new one.');
-    const selected = (includeHistory ? messages.slice(-data.settings.contextTurns) : messages.slice(-1))
-      .map((message,index,list) => index === list.length - 1 || includePriorFiles ? message : {...message,attachments:[]});
-    while (selected.length > 1 && selected.flatMap(item => item.attachments).reduce((sum, item) => sum + item.data.length,0) > 13_000_000) selected.shift();
-    if (selected.flatMap(item => item.attachments).reduce((sum,item) => sum + item.data.length,0) > 13_000_000) return report('Remove large attachments from this prompt.');
-    const pending = {
-      id:crypto.randomUUID(), response:makeMessage('assistant',''),
-      chat:{...chat,title:chat.title === 'New conversation' ? titleFromPrompt(text) : chat.title,updated:Date.now(),messages},
-      temporary
-    };
-    job.current = pending;
-    setChat(pending.chat);setGeneration('');resetComposer();setContextOpen(false);
-    if (mode === 'compact') void resize('expanded');
-    void persist(pending.chat,temporary);
-    try { await api.generate({id:pending.id,messages:selected}); }
-    catch (failure) {
-      if (job.current?.id === pending.id) { job.current=null;setGeneration(null);report(failure.message); }
+  async function submit() {
+    if (mode === 'compact') await resize('expanded');
+    setSettingsOpen(true);
+  }
+  async function addFiles(list) {
+    const selected = Array.from(list);
+    const room = 6 - files.length;
+    if (selected.length > room) report('You can attach six files per draft.');
+    for (const file of selected.slice(0, room)) {
+      try { await addFile(file); } catch (failure) { report(failure.message); }
     }
   }
   latest.current.event = event => {
@@ -288,12 +271,14 @@ function App() {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !settingsOpen) {event.preventDefault();void submit(false);}
   }
   if (!data) return <div className="boot"><img src={logo} alt="Gruppey"/>{error || 'Loading Gruppey…'}</div>;
-  const providerLabel = data.settings.provider === 'ollama' ? 'Ollama · Local' : 'OpenAI · Cloud';
-  const model = data.settings.models[data.settings.provider];
+  const providerLabel = data.settings.provider;
+
   const history = chats.filter(item => !query || [item.title,...item.messages.map(message => message.content)].some(text => text.toLowerCase().includes(query.toLowerCase()))).sort(inOrder);
   const audioBusy = audio.state !== 'idle';
 
-  return <div className={`shell ${mode} ${data.settings.animations ? '' : 'no-motion'}`} style={{'--chat-font':data.settings.font+'px'}} onKeyDown={escape}>
+  return <div className={`shell ${mode} ${data.settings.animations ? '' : 'no-motion'}`} style={{'--glass':Math.max(.55,data.settings.opacity - ({compact:.13,expanded:.04,full:.01}[mode] || 0)),'--chat-font':data.settings.font+'px'}} onKeyDown={escape} onDragOver={event => event.preventDefault()} onDrop={event => {event.preventDefault(); if (!settingsOpen) void addFiles(event.dataTransfer.files);}} onPaste={event => {
+      if (!settingsOpen && event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
+    }}>
     <header className="topbar">
       <div className="wordmark"><img src={logo} alt=""/><span>gruppey.</span></div>
       {mode !== 'compact' && <div className="top-context">{mode === 'full' ? 'Desktop assistant' : 'Overlay'}</div>}
@@ -311,11 +296,11 @@ function App() {
         <button className="primary new" onClick={() => openChat(fresh())}><Plus size={17}/> New conversation</button>
         <button className="temporary" onClick={() => openChat(fresh(),true)}><EyeOff size={15}/> Temporary conversation</button>
         <label className="search"><Search size={15}/><input placeholder="Search conversations" value={query} onChange={e => setQuery(e.target.value)}/></label>
-        <div className="history-label">CONVERSATIONS</div>
+        <div className="history-label">LOCAL CONVERSATIONS</div>
         <div className="history">{history.map(item => <button key={item.id} className={item.id === chat.id ? 'current' : ''} onClick={() => openChat(item)}>{item.pinned ? <Pin size={14}/> : <FileText size={14}/>}<span>{item.title}</span></button>)}
           {!history.length && <span className="muted history-empty">{query ? 'No matching conversations' : 'No saved conversations yet'}</span>}
         </div>
-        <button className="provider" onClick={() => setSettingsOpen(true)}><span className={model ? 'status-dot ready' : 'status-dot'}/><span><b>{providerLabel}</b><small>{model || 'Choose a model'}</small></span><Settings2 size={15}/></button>
+        <button className="provider" onClick={() => setSettingsOpen(true)}><span className={'status-dot'}/><span><b>{providerLabel}</b><small>{'Connection unavailable'}</small></span><Settings2 size={15}/></button>
       </aside>}
 
       <main className="conversation">
@@ -347,7 +332,7 @@ function App() {
               <div className="quick-actions">
                 <button onClick={captureRegion} disabled={captureInFlight}><Camera size={16}/> Capture region</button>
                 <button onClick={() => upload.current.click()}><Paperclip size={16}/> Attach a file</button>
-                <button onClick={recordToggle}><Mic size={16}/> Dictate</button>
+                <button onClick={() => setSettingsOpen(true)}>Accounts</button><button onClick={recordToggle}><Mic size={16}/> Dictate</button>
               </div>
             </div>}
             {chat.messages.map((item,index) => <Message key={item.id} item={item} report={report}
@@ -360,13 +345,13 @@ function App() {
         <div className="compose-zone">
           {error && <div className="error" role="alert"><span>{error}</span>{generation === null && chat.messages.at(-1)?.role === 'user' && <button onClick={() => submit(true)}>Retry</button>}{button(X,'Dismiss message',() => setError(''))}</div>}
           {audioBusy && <div className="audio-bar" role="status">
-            <AudioLines size={16}/>{audio.state === 'recording' ? <><span>Recording · Get consent from everyone present</span><meter min="0" max="1" value={audio.level}/><button onClick={() => audio.stop()}>Stop</button></> : audio.state === 'review' ? <><span>Recording ready</span><button onClick={audio.send}>Transcribe with OpenAI</button></> : <span>Transcribing…</span>}
-            {audio.state !== 'transcribing' && button(Trash2,'Discard recording',() => audio.stop(true))}
+            <AudioLines size={16}/><span>Dictating locally</span><meter min="0" max="1" value={audio.level}/><button onClick={() => audio.stop()}>Stop</button>
+            {button(Trash2,'Discard recording',() => audio.stop(true))}
             {audio.live && <div className="live-text">{audio.live}</div>}
           </div>}
           {edit !== null && <div className="edit-indicator">Editing a message {button(X,'Cancel editing',resetComposer)}</div>}
           {!!files.length && <div className="attachments">{files.map((file,index) => <div key={index} className="attachment">
-            <button title={file.name} onClick={() => setPreview(file)}>{isImage(file) ? <img src={imageURL(file)} alt=""/> : <FileText size={15}/>}<span>{file.name}</span></button>
+            <button title={file.name} onClick={() => setPreview(file)}>{isImage(file) ? <img src={imageURL(file)} alt=""/> : <FileText size={15}/>}<span>{file.name} · Local</span></button>
             {button(X,'Remove attachment',() => setFiles(previous => previous.filter((_,i) => i !== index)))}
           </div>)}<button className="clear-attachments" onClick={() => setFiles([])}>Clear context</button></div>}
           {contextOpen && mode !== 'compact' && <div className="context-options">
@@ -374,7 +359,7 @@ function App() {
             <label><input type="checkbox" checked={includePriorFiles && includeHistory} disabled={!includeHistory} onChange={event => setIncludePriorFiles(event.target.checked)}/> Include earlier attachments</label>
           </div>}
           <form className="composer" onSubmit={event => {event.preventDefault();void submit(false);}}>
-            <input ref={upload} type="file" hidden accept="image/png,image/jpeg,application/pdf,text/plain,.md" onChange={e => {void addFile(e.target.files?.[0]).catch(f => report(f.message));e.target.value='';}}/>
+            <input ref={upload} type="file" multiple hidden accept="image/png,image/jpeg,application/pdf,text/plain,.md" onChange={e => {void addFiles(e.target.files);e.target.value='';}}/>
             <textarea ref={input} value={draft} onChange={e => setDraft(e.target.value)} maxLength={100000} rows={mode === 'compact' ? 1 : 2} placeholder={mode === 'compact' ? 'Ask Gruppey…' : 'Ask anything…'} aria-label="Prompt"/>
             <div className="compose-tools">
               <div className="compose-left">
@@ -382,13 +367,13 @@ function App() {
                 {button(Camera,mode === 'compact' ? 'Capture region' : 'Choose screen or window',mode === 'compact' ? captureRegion : pickSources,{disabled:captureInFlight})}
                 {button(audio.state === 'recording' ? Square : Mic,audio.state === 'recording' ? 'Stop recording' : 'Record microphone',recordToggle)}
                 {mode !== 'compact' && <button type="button" className="model-chip" aria-expanded={contextOpen} onClick={() => setContextOpen(!contextOpen)}>Context<ChevronDown size={13}/></button>}
-                {mode !== 'compact' && <button type="button" className="model-chip" onClick={() => setSettingsOpen(true)}>{model || providerLabel}<ChevronDown size={13}/></button>}
+                {mode !== 'compact' && <select aria-label="Provider" value={providerLabel} onChange={event => updateSettings({...data.settings,provider:event.target.value})}><option value="ChatGPT">ChatGPT · unavailable</option><option value="Claude">Claude · unavailable</option></select>}
               </div>
               {generation !== null ? <button type="button" className="send" aria-label="Stop generation" onClick={() => api.stop(job.current.id).catch(f => report(f.message))}><Square size={15}/></button> :
-                <button type="submit" className="send" title="Send (⌘↵ / Ctrl+Enter)" aria-label="Send prompt" disabled={!draft.trim() && !files.length}><ArrowUp size={19}/></button>}
+                <button type="submit" className="send" aria-label="Send prompt" disabled title="Consumer chat unavailable"><ArrowUp size={19}/></button>}
             </div>
           </form>
-          {mode !== 'compact' && <div className="compose-caption"><span>{temporary ? 'Temporary · history is off' : model ? 'Context is sent when you submit' : 'Configure a local or cloud model to get started'}</span><span>⌘ ↵ to send</span></div>}
+          {mode !== 'compact' && <div className="compose-caption"><span>{temporary ? 'Temporary · history is off' : 'Local draft · provider sync unavailable'}</span></div>}
         </div>
       </main>
     </div>
@@ -397,7 +382,7 @@ function App() {
     {sources && <div className="sheet"><section className="capture-sheet"><header className="sheet-head"><div><p className="eyebrow">SCREEN CONTEXT</p><h2>Choose what to capture</h2></div>{button(X,'Close capture picker',() => {setSources(null);void api.clearSources();})}</header>
       <div className="screen-options"><button onClick={() => {setSources(null);void api.clearSources();void captureRegion();}}><Camera size={17}/> Select a region</button></div>
       <div className="sources">{sources.map(source => <button key={source.id} onClick={async () => {try {attach(await api.selectSource(source.id),true);setSources(null);} catch (failure) {report(failure.message);}}}><img src={source.preview} alt=""/><span>{source.name}</span></button>)}</div>
-      {!!captureHistory.length && <><p className="eyebrow recent">RECENT SCREENSHOTS</p><div className="sources">{captureHistory.map((file,index) => <button key={index} onClick={() => {attach(file);setSources(null);void api.clearSources();}}><img src={imageURL(file)} alt=""/><span>{file.name}</span></button>)}</div></>}
+      {!!captureHistory.length && <><p className="eyebrow recent">RECENT SCREENSHOTS</p><div className="sources">{captureHistory.map((file,index) => <button key={index} onClick={() => {attach(file);setSources(null);void api.clearSources();}}><img src={imageURL(file)} alt=""/><span>{file.name} · Local</span></button>)}</div></>}
     </section></div>}
     {preview && <div className="sheet"><section className="preview-sheet"><header className="sheet-head"><h2>{preview.name}</h2>{button(X,'Close preview',() => setPreview(null))}</header>{isImage(preview) ? <><img src={imageURL(preview)} alt={preview.name}/>{data.canOCR && <div className="screen-options"><button disabled={reading} onClick={() => extractText(preview)}><FileText size={15}/>{reading ? 'Reading image…' : 'Extract text locally'}</button></div>}</> : <p><FileText size={18}/> {preview.type} · {Math.ceil(preview.data.length*.75/1024)} KB</p>}</section></div>}
   </div>;

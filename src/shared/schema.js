@@ -7,15 +7,12 @@ export { defaults } from './defaults.js';
 const model = z.string().trim().max(160);
 const shortcut = z.string().max(70).regex(/^[A-Za-z0-9+]*$/);
 export const settingsSchema = z.object({
-  ollamaPort: z.number().int().min(1024).max(65535),
-  provider: z.enum(['openai', 'ollama']), models: z.object({ openai: model, ollama: model }),
-  system: z.string().max(12000), mode: scopeSchema, opacity: z.number().min(.55).max(1),
+  provider: z.enum(['ChatGPT', 'Claude']), mode: scopeSchema, opacity: z.number().min(.55).max(1),
   blur: z.boolean(), font: z.number().int().min(12).max(21), scale: z.number().min(.8).max(1.25),
   animations: z.boolean(), alwaysOnTop: z.boolean(), startup: z.boolean(),
-  keepAttachments: z.boolean(), inputUSD: z.number().min(0).max(100000), outputUSD: z.number().min(0).max(100000),
-  retention: z.number().int().min(0).max(3650), contextTurns: z.number().int().min(2).max(24),
-  maxOutput: z.number().int().min(128).max(8192), dailyTokens: z.number().int().min(0).max(10000000),
-  microphone: z.string().max(256), transcriptionModel: model, speechLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/),
+  keepAttachments: z.boolean(),
+  retention: z.number().int().min(0).max(3650),
+  microphone: z.string().max(256), speechLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/),
   localSpeech: z.boolean(), speak: z.boolean(), shortcuts: z.object(Object.fromEntries(shortcutActions.map(key => [key, shortcut])))
 });
 export const attachmentSchema = z.object({

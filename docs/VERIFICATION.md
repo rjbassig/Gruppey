@@ -1,5 +1,8 @@
 # Verification
 
+Historical first-release documentation. For current account, capture and privacy behavior see the [current README](../README.md).
+
+
 Tested on an Apple M3 Pro using Electron 45.5.0 and Node.js 24 for the harness. Tests use fresh temporary profiles and public sample assets.
 
 | Check | Result |
