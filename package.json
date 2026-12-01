@@ -1,0 +1,90 @@
+{
+  "name": "gruppey",
+  "productName": "gruppey",
+  "version": "0.1.0",
+  "description": "A monochrome desktop AI workspace with local and cloud inference",
+  "author": "Randall Bassig",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "src/main/index.js",
+  "scripts": {
+    "build": "npm run build:native && vite build",
+    "start": "npm run build && electron .",
+    "test": "node --test test/*.test.js",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "test:desktop": "node scripts/desktop-check.mjs",
+    "build:native": "node scripts/native-build.mjs"
+  },
+  "dependencies": {
+    "katex": "^0.19.1",
+    "lucide-react": "^0.468",
+    "openai": "^6",
+    "react": "^19",
+    "react-dom": "^19",
+    "react-markdown": "^10",
+    "rehype-highlight": "^7",
+    "rehype-katex": "^7",
+    "remark-gfm": "^4",
+    "remark-math": "^6",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "^26",
+    "playwright": "^1.65.1",
+    "vite": "^7"
+  },
+  "build": {
+    "appId": "dev.rjbassig.gruppey",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources/icons"
+    },
+    "files": [
+      "src/main/**",
+      "src/preload/**",
+      "src/shared/**",
+      "dist/**",
+      "resources/icons/**"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "resources/icons/icon.icns",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Gruppey records only when you enable the microphone.",
+        "CFBundleDisplayName": "gruppey."
+      },
+      "hardenedRuntime": true,
+      "extraResources": [
+        {
+          "from": "resources/native/bin/gruppey-ocr",
+          "to": "gruppey-ocr"
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "resources/icons/icon.ico"
+    },
+    "artifactName": "Gruppey-${version}-${arch}.${ext}",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "grantFileProtocolExtraPrivileges": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true
+    }
+  },
+  "overrides": {
+    "katex": "$katex",
+    "minimatch": "^11.0.1"
+  }
+}

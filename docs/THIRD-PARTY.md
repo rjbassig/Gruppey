@@ -1,0 +1,4 @@
+# Third-party attribution
+
+- [Electron](https://github.com/electron/electron), [React](https://github.com/facebook/react), [Vite](https://github.com/vitejs/vite), [OpenAI SDK](https://github.com/openai/openai-node), [Lucide](https://github.com/lucide-icons/lucide), [Zod](https://github.com/colinhacks/zod), [unified](https://unifiedjs.com/), [KaTeX](https://github.com/KaTeX/KaTeX), [highlight.js](https://github.com/highlightjs/highlight.js), and [Playwright](https://github.com/microsoft/playwright) retain their licenses. Refer to the lockfile for exact versions and the dependency packages and packaged Electron notices for their license texts.
+- Ollama, SmolLM2 and Moondream are optional independent downloads. Models retain their own licenses. Gruppey ships neither the Ollama runtime nor model weights.
